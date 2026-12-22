@@ -639,9 +639,12 @@ export async function recordLocalPrReadyCi(
   cwd: string,
   id: string,
   record: ReadyCiRecord | null,
+  signal?: AbortSignal,
 ): Promise<LocalPr> {
   return withPrLock(cwd, id, async (pr) => {
     await applyHeadRefresh(cwd, pr);
+    signal?.throwIfAborted();
+    if (record?.runId && record.headSha !== pr.headSha) return;
     if (record) {
       pr.readyCi = { ...record, headSha: record.headSha || pr.headSha };
     } else {

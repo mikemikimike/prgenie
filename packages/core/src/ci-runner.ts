@@ -1,4 +1,5 @@
 import { exec } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -42,7 +43,7 @@ import {
   type HeavySlotTiming,
 } from "./ci-heavy-slot.js";
 import { git } from "./git.js";
-import { getLocalPr, recordLocalPrReadyCi } from "./prs.js";
+import { refreshLocalPrHead, recordLocalPrReadyCi } from "./prs.js";
 import { readyCiFromRunnerResult } from "./ready-ci.js";
 import {
   abortError,
@@ -125,6 +126,8 @@ export interface CiCheckResult {
 }
 
 export interface CiRunnerResult {
+  /** Set for loop runs, absent on standalone checks. */
+  runId?: string;
   allPassed: boolean;
   checks: CiCheckResult[];
   selection?: CiCheckSelection;
@@ -930,6 +933,8 @@ export async function runCiChecks(
 }
 
 export interface LoopCiOptions extends CiRunnerOptions {
+  /** An MCP owner may have already published its polling ID. */
+  run?: { runId: string; headSha: string; abortSeq: number };
   /** Extra checks that must run (CI-resume failing names). */
   failingChecks?: string[];
 }
@@ -952,10 +957,13 @@ export async function runLoopCi(
     }
   });
   // Arm abort watch before path discovery — Cancel during startup must still land.
-  const stopWatch = watchCiAbort(cwd, id, controller);
+  const stopWatch = watchCiAbort(cwd, id, controller, options.run?.abortSeq);
   try {
     throwIfAborted(controller.signal);
-    const pr = await getLocalPr(cwd, id);
+    const pr = await refreshLocalPrHead(cwd, id);
+    if (options.run && options.run.headSha !== pr.headSha)
+      throw new Error("HEAD changed before CI started");
+    const runId = options.run?.runId ?? randomUUID();
     throwIfAborted(controller.signal);
     const ciCwd = resolveCiCwd(cwd, pr.worktreePath);
     const paths = options.changedPaths ?? (await changedPathsForCi(ciCwd, id));
@@ -1018,14 +1026,11 @@ export async function runLoopCi(
       signal: controller.signal,
       loopId: pr.id,
     });
-    // : persist green / intentional-skip onto the loop so ready soft-block can pass.
-    try {
-      const tip = await getLocalPr(cwd, id);
-      const record = readyCiFromRunnerResult(tip.headSha, result);
-      await recordLocalPrReadyCi(cwd, id, record);
-    } catch {
-      // CI result still returns to the caller even if packet write fails.
-    }
+    throwIfAborted(controller.signal);
+    result.runId = runId;
+    const record = readyCiFromRunnerResult(pr.headSha, result);
+    const tip = await recordLocalPrReadyCi(cwd, id, record, controller.signal);
+    if (tip.headSha !== pr.headSha) throw new Error("HEAD changed during CI; rerun on the new tip");
     return result;
   } finally {
     stopWatch();

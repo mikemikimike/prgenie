@@ -18,6 +18,8 @@ export interface ReadyCiCheckSkip {
 }
 
 export interface ReadyCiRecord {
+  /** Absent on legacy packets and explicit human skips. */
+  runId?: string;
   headSha: string;
   recordedAt: string;
   outcome: ReadyCiOutcome;

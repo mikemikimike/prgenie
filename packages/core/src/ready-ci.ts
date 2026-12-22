@@ -171,6 +171,7 @@ export function normalizeReadyCi(raw: unknown): ReadyCiRecord | null {
   }
   return {
     headSha: parsed.headSha,
+    ...(typeof parsed.runId === "string" && parsed.runId ? { runId: parsed.runId } : {}),
     recordedAt:
       typeof parsed.recordedAt === "string" && parsed.recordedAt
         ? parsed.recordedAt
@@ -246,6 +247,7 @@ export function readyCiFromRunnerResult(
     const skipReason =
       formatCiSelectionReason(result.selection?.reason) || "skip local CI — empty check plan";
     return {
+      ...(result.runId ? { runId: result.runId } : {}),
       headSha,
       recordedAt,
       outcome: "skipped",
@@ -262,6 +264,7 @@ export function readyCiFromRunnerResult(
   const passedNames = checkResults.filter((row) => row.outcome === "passed").map((row) => row.name);
 
   return {
+    ...(result.runId ? { runId: result.runId } : {}),
     headSha,
     recordedAt,
     outcome,

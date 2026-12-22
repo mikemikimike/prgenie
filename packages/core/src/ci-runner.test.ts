@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { exec } from "node:child_process";
+import { exec, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { abortExportGate } from "./export-validation.js";
 import {
@@ -22,7 +22,7 @@ import type { CiRunnerResult } from "./ci-runner.js";
 import { DEFAULT_CI_CHECKS, selectCiChecks, shouldScopeFormatCheck } from "./ci-select.js";
 import { git } from "./git.js";
 import { isAbortError } from "./progress.js";
-import { createLocalPr } from "./prs.js";
+import { createLocalPr, getLocalPr } from "./prs.js";
 import { createTempGitRepo } from "./test-git-fixture.js";
 
 const execAsync = promisify(exec);
@@ -1481,6 +1481,32 @@ describe("runLoopCi", () => {
   async function initGitRepo(): Promise<string> {
     return createTempGitRepo({ prefix: "prgenie-loop-ci-", template: "loop-ci" });
   }
+
+  it("does not certify a HEAD that moved during a check", async (t) => {
+    const repo = await initGitRepo();
+    t.after(() => rm(repo, { recursive: true, force: true }));
+    await git(repo, ["checkout", "-b", "feature"]);
+    const pr = await createLocalPr(repo, { title: "Move", body: "Body", base: "main" });
+    let moved = false;
+    await assert.rejects(
+      runLoopCi(repo, pr.id, {
+        checks: ["lint"],
+        skipCache: true,
+        skipToolchainEnsure: true,
+        onProgress(event) {
+          if (event.state !== "start" || moved) return;
+          execFileSync("git", ["commit", "--allow-empty", "-m", "new tip"], {
+            cwd: pr.worktreePath ?? repo,
+            windowsHide: true,
+          });
+          moved = true;
+        },
+      }),
+      /HEAD changed/,
+    );
+    assert.ok(moved);
+    assert.equal((await getLocalPr(repo, pr.id)).readyCi, null);
+  });
 
   it("merges failingChecks into the smart-selected set", async () => {
     const repo = await initGitRepo();
