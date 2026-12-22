@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +29,11 @@ async function waitForLiveDescendant(pidFile: string, timeoutMs = 15_000): Promi
   assert.fail(`descendant pid never became alive (expected ${pidFile})`);
 }
 
-async function writeSpawnDescendantScript(dir: string, pidFileName: string): Promise<string> {
+async function writeSpawnDescendantScript(
+  dir: string,
+  pidFileName: string,
+  detached = false,
+): Promise<string> {
   const script = join(dir, "spawn-descendant.cjs");
   await writeFile(
     script,
@@ -37,7 +42,7 @@ async function writeSpawnDescendantScript(dir: string, pidFileName: string): Pro
       "const fs = require('node:fs');",
       "const worker = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e6)'], {",
       "  stdio: 'ignore',",
-      "  detached: false,",
+      `  detached: ${detached}, windowsHide: true,`,
       "});",
       `fs.writeFileSync('${pidFileName}', String(worker.pid));`,
       "setInterval(() => {}, 1e6);",
@@ -55,6 +60,36 @@ async function cleanupDescendant(dir: string, pid: number | undefined): Promise<
 }
 
 describe("ci process tree kill", () => {
+  it(
+    "reaps an orphan even if taskkill reports the root already gone",
+    { skip: !isWin },
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "prgenie-ci-orphan-"));
+      await writeSpawnDescendantScript(dir, "child.pid", true);
+      const started = Date.now();
+      const root = spawn(process.execPath, ["spawn-descendant.cjs"], {
+        cwd: dir,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      let pid = 0;
+      try {
+        pid = await waitForLiveDescendant(join(dir, "child.pid"));
+        await new Promise<void>((resolve) => {
+          root.once("exit", () => resolve());
+          root.kill();
+        });
+        assert.ok(pidAlive(pid));
+        const result = killProcessTree(root.pid, started);
+        assert.equal(pidAlive(pid), false);
+        assert.deepEqual(result, { ok: true });
+      } finally {
+        if (root.exitCode === null && !root.signalCode) root.kill();
+        await cleanupDescendant(dir, pid);
+      }
+    },
+  );
+
   it("killProcessTree is a no-op for invalid pids", () => {
     assert.doesNotThrow(() => {
       killProcessTree(undefined);

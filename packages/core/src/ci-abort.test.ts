@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { rm } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { createTempGitRepo } from "./test-git-fixture.js";
@@ -17,6 +19,24 @@ async function initRepo(): Promise<string> {
 }
 
 describe("ci-abort token", () => {
+  it("resolves the git directory once, not on each poll", async (t) => {
+    const repo = await initRepo();
+    const spawns = t.mock.method(childProcess, "execFileSync");
+    syncBuiltinESMExports();
+    const stop = watchCiAbort(repo, "poll", new AbortController());
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const count = spawns.mock.callCount();
+      t.diagnostic(`sync spawns: ${count}`);
+      assert.equal(count, 1);
+    } finally {
+      stop();
+      spawns.mock.restore();
+      syncBuiltinESMExports();
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   it("bumps seq and watchCiAbort aborts a later generation", async () => {
     const repo = await initRepo();
     try {

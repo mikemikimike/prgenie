@@ -20,6 +20,7 @@ function isProcessAlreadyDead(err: unknown): boolean {
 function taskkillWindows(pid: number): KillTreeResult {
   const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
     windowsHide: true,
+    timeout: 5000,
     encoding: "utf8",
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -33,6 +34,63 @@ function taskkillWindows(pid: number): KillTreeResult {
   return { ok: false, reason };
 }
 
+// Capture descendants before taskkill can break the parent chain. Keep process
+// handles, not just PIDs: a PID can be reused between the snapshot and cleanup.
+function stopWindowsShell(pid: number, started: number): KillTreeResult {
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $root = ${pid}
+    $since = [DateTimeOffset]::FromUnixTimeMilliseconds(${started}).LocalDateTime
+    $shell = Get-Process -Id $root -ErrorAction SilentlyContinue
+    if ($shell -and (!$shell.Handle -or $shell.StartTime -lt $since -or $shell.StartTime -gt $since.AddSeconds(2))) { exit 2 }
+    try { $rows = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate -OperationTimeoutSec 3 }
+    catch {
+      if ($shell -and !$shell.HasExited) { taskkill.exe /PID $root /T /F *> $null }
+      throw
+    }
+    $parents = @{$root = $since}
+    $targets = @()
+    do {
+      $n = $parents.Count
+      foreach ($r in $rows) {
+        $id = [int]$r.ProcessId
+        $parent = [int]$r.ParentProcessId
+        if ($parents.ContainsKey($id) -or !$parents.ContainsKey($parent) -or $r.CreationDate -lt $parents[$parent]) { continue }
+        $parents[$id] = $r.CreationDate
+        $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($p -and $p.Handle -and [Math]::Abs(($p.StartTime - $r.CreationDate).TotalMilliseconds) -lt 1) { $targets += $p }
+      }
+    } while ($parents.Count -gt $n)
+    if ($shell -and !$shell.HasExited) {
+      $targets += $shell
+      taskkill.exe /PID $root /T /F *> $null
+    }
+    foreach ($p in $targets) {
+      if (!$p.HasExited) {
+        try { $p.Kill() } catch { if (!$p.HasExited) { throw } }
+        if (!$p.WaitForExit(1000)) { throw 'CI process did not exit' }
+      }
+    }
+    exit 0`;
+  const result = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      windowsHide: true,
+      timeout: 8000,
+      encoding: "utf8",
+    },
+  );
+  if (result.status === 0) return { ok: true };
+  if (result.status === 2) return { ok: false, reason: "CI shell identity changed" };
+  if (result.error && "code" in result.error && result.error.code === "ENOENT")
+    return taskkillWindows(pid);
+  return {
+    ok: false,
+    reason: result.error?.message || result.stderr?.trim() || "descendant scan failed",
+  };
+}
+
 /**
  * Kill a spawned CI shell and all descendants.
  *
@@ -41,9 +99,11 @@ function taskkillWindows(pid: number): KillTreeResult {
  *
  * stderr from taskkill is captured and never inherited by the parent process.
  */
-export function killProcessTree(pid: number | undefined): KillTreeResult {
-  if (!pid || pid <= 0) return { ok: true };
+export function killProcessTree(pid: number | undefined, started?: number): KillTreeResult {
+  if (!pid || pid <= 0 || !Number.isSafeInteger(pid)) return { ok: true };
   if (process.platform === "win32") {
+    if (started !== undefined && Number.isSafeInteger(started))
+      return stopWindowsShell(pid, started);
     return taskkillWindows(pid);
   }
   try {
@@ -130,7 +190,6 @@ export function execCiShell(
 ): Promise<{ stdout: string; stderr: string }> {
   const { command, cwd, timeout, maxBuffer, env, signal } = options;
   const pipeCloseWaitMs = options.pipeCloseWaitMs ?? PIPE_CLOSE_WAIT_MS;
-  const killTreeFn = options.killProcessTreeFn ?? killProcessTree;
 
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -242,6 +301,7 @@ export function execCiShell(
     };
     signal?.addEventListener("abort", onAbort, { once: true });
 
+    const started = Date.now();
     const child = spawn(command, {
       shell: true,
       cwd,
@@ -251,7 +311,9 @@ export function execCiShell(
       stdio: ["ignore", "pipe", "pipe"],
     });
     killTree = () => {
-      const result = killTreeFn(child.pid);
+      const result = options.killProcessTreeFn
+        ? options.killProcessTreeFn(child.pid)
+        : killProcessTree(child.pid, started);
       if (!result.ok) {
         killNotes.push(`tree kill incomplete: ${result.reason}`);
       }

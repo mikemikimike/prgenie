@@ -113,7 +113,11 @@ function readJson<T>(file: string): T | null {
 }
 
 export function readCiAbortSeq(cwd: string, id: string): number {
-  const token = readJson<CiAbortToken>(ciAbortFile(cwd, id));
+  return readSeq(ciAbortFile(cwd, id));
+}
+
+function readSeq(file: string): number {
+  const token = readJson<CiAbortToken>(file);
   return typeof token?.seq === "number" ? token.seq : 0;
 }
 
@@ -124,7 +128,7 @@ export function readCiAbortSeq(cwd: string, id: string): number {
 export function requestCiAbort(cwd: string, id: string): number {
   const file = ciAbortFile(cwd, id);
   mkdirSync(path.dirname(file), { recursive: true });
-  const next = readCiAbortSeq(cwd, id) + 1;
+  const next = readSeq(file) + 1;
   const token: CiAbortToken = {
     id,
     seq: next,
@@ -135,11 +139,17 @@ export function requestCiAbort(cwd: string, id: string): number {
 }
 
 /** Poll the abort token and abort `controller` when Cancel bumps the seq. */
-export function watchCiAbort(cwd: string, id: string, controller: AbortController): () => void {
-  const startSeq = readCiAbortSeq(cwd, id);
+export function watchCiAbort(
+  cwd: string,
+  id: string,
+  controller: AbortController,
+  initialSeq?: number,
+): () => void {
+  const file = ciAbortFile(cwd, id);
+  const startSeq = initialSeq ?? readSeq(file);
   const tick = (): void => {
     if (controller.signal.aborted) return;
-    if (readCiAbortSeq(cwd, id) > startSeq) controller.abort();
+    if (readSeq(file) > startSeq) controller.abort();
   };
   tick();
   const timer = setInterval(tick, POLL_MS);
