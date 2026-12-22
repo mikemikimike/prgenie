@@ -32,6 +32,10 @@ Changed paths = committed `baseSha...headSha` plus dirty/untracked files in the 
 
 `run_ci` / shepherd always run in the loop’s `worktreePath` when that checkout exists. A Cursor plugin-install cwd (`~/.cursor/plugins/...`) is refused or redirected — never a silent format fail against a stale linked build. Progress cards, CLI, and export-gate snapshots cite `CI cwd: <path>`.
 
+MCP `run_ci` shares one active run per loop and HEAD across clients. The initial call waits up to `waitMs` (default and maximum 15000 ms) for checks, then returns `status: "running"`, `headSha`, `runId`, and the owner's `failingChecks`. **Running is not a pass.** Poll with `run_ci({ id, runId })` in the same repository. Polls never launch checks. On `completed`, inspect `allPassed` and the actual checks; the matching `readyCi` carries the same `runId`.
+
+Retries cannot add checks to an active run. If a required check was missing, request it with `failingChecks` after completion. A new run replaces the previous polling ID for that HEAD. After cancellation, owner loss, or a HEAD change, start again without `runId`.
+
 ### Worktree CI selection
 
 fixed **cwd**. Selection still used to come from the **in-memory / installed plugin** `selectCiChecks`, so a loop that edits `ci-select` / `ci-runner` could not be gated by its own code until merge + relink.
@@ -111,7 +115,7 @@ Hard-config mapping selects the **full local plan**. Other uncertain mapping **s
 - **format:check scope**: confident package-scoped or docs/style-only plans blob-check **only changed prettier-able paths** (loop diff + dirty/untracked in the CI cwd). **Skip plans run no format.** Uncertain `format:check`-only plans blob-check all tracked files (`shouldScopeFormatCheck` stays false when `uncertain`). Always git blob content (LF) — never working-tree CRLF. Progress shows `format:check (blobs) <paths>` when scoped, or `pnpm format:check` when a caller still requests full-tree format. Host `prettier --check .` rewrite stays deferred (blob runner owns format).
 - **test:core file scope**: leaf core modules (and sibling `*.test.ts`) that do **not** touch the shared git-fixture / steward / export-gate / ci-runner surface select only those covering test files. Progress shows `tsx --test packages/core/src/progress.test.ts` (and `1/N files` when multiple). Shared-surface or package-config diffs keep `packages/core/src/*.test.ts` with an explicit reason. `--failing test:core` re-selects from the same paths, so the file list repeats.
 - **Host-repo vs package**: rewrites check **names** (`lint:core`). rewrites host **commands** (`eslint <changed>`). Format scoping is independent: it filters the blob file list from `changedPaths`, not a prettier CLI rewrite.
-- **Cache**: per-check input hashes cover **worktree** content in that check’s scope, not only committed HEAD. Unrelated dirty edits **outside** the set below stay cached. Anything uncertain (unreadable path, non-regular entry, unknown ignored directory) is a **miss** — never a false pass. A real hit still shows progress `cached` with **0 elapsed**. Stored under `.git/agent-console/ci-cache`.
+- **Cache**: per-check input hashes cover **worktree** content in that check’s scope, not only committed HEAD. Unrelated dirty edits **outside** the set below stay cached. Anything uncertain (unreadable path, non-regular entry, unknown ignored directory) is a **miss** — never a false pass. A real hit still shows progress `cached` with **0 elapsed**. Stored under `<git-dir>/agent-console/ci-cache` for each worktree, so clearing one checkout leaves the others intact.
 
 **Included**
 

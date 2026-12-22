@@ -56,7 +56,6 @@ import {
   evaluateAndStoreExportGate,
   bindSteward,
   listStewardBindings,
-  runLoopCi,
   stewardNext,
   updateLocalPr,
   type CommentRole,
@@ -65,6 +64,7 @@ import {
 } from "@prgenie/core";
 
 import { writeSync } from "node:fs";
+import { runOrPollCi } from "./mcp-ci-run.js";
 import type { Readable } from "node:stream";
 import {
   assertMcpCiPlanNotFullSuite,
@@ -439,26 +439,19 @@ export async function handleTool(
           reason: ["MCP args.checks"],
         });
       }
-      const loopId = (await getLocalPr(cwd, String(args.id ?? ""))).id;
-      assertLoopNotCancelled(cwd, loopId);
+      const loop = await refreshLocalPrHead(cwd, String(args.id ?? ""));
+      assertLoopNotCancelled(cwd, loop.id);
       mcpProgress?.report("run_ci selecting checks");
-      const card = createProgressCardSink((line) => process.stderr.write(`${line}\n`));
-      const result = await runLoopCi(cwd, loopId, {
+      return runOrPollCi(cwd, loop, args.runId, args.waitMs, {
         failingChecks: failing,
         failFast: args.failFast === false ? false : undefined,
         parallel: args.parallel === false ? false : undefined,
         skipCache: args.skipCache === true,
         signal: options.signal,
         onProgress: (event) => {
-          card.onProgress(event);
           mcpProgress?.onCiProgress(event);
         },
       });
-      // Reinforce after selection landed on the result (printable plan).
-      if (result.selection) {
-        assertMcpCiPlanNotFullSuite(result.selection);
-      }
-      return { ...result, progressCard: card.card() };
     }
     case "clear_loop_cancel": {
       const loopId = (await getLocalPr(cwd, String(args.id ?? ""))).id;
@@ -1085,6 +1078,17 @@ export const tools = [
       properties: {
         id: { type: "string" },
         cwd: { type: "string" },
+        runId: {
+          type: "string",
+          description:
+            "Poll the latest run on this HEAD. If status is running, call run_ci again with id and runId; never treat running as passed. Polls do not start checks.",
+        },
+        waitMs: {
+          type: "integer",
+          minimum: 0,
+          maximum: 15000,
+          description: "Initial wait before returning running and runId (default 15000 ms).",
+        },
         failingChecks: {
           description: "Checks that must run on CI-resume (names or comma-separated string).",
         },

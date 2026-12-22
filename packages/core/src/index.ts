@@ -364,7 +364,7 @@ export {
 export type { ReadySkipCarryPlan } from "./ready-skip-carry.js";
 export { generateLearningDigest, formatLearningDigest } from "./learning.js";
 export type { LearningSummary } from "./learning.js";
-export { consoleDir, parseJsonObject, writeJsonFile } from "./store.js";
+export { consoleDir, parseJsonObject, withFileLock, writeJsonFile } from "./store.js";
 export {
   ghTokenScopesTooBroadForLoops,
   parseActiveGhTokenScopes,
