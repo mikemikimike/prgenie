@@ -16,7 +16,7 @@ import {
   type ScopablePackage,
 } from "./ci-select.js";
 import { ciCheckCommand } from "./progress.js";
-import { gitCommonDir, git, requireGitBinary } from "./git.js";
+import { gitText, git, requireGitBinary } from "./git.js";
 
 export interface CiCacheEntry {
   /** Hash of all inputs relevant to this check */
@@ -159,11 +159,11 @@ async function mergePathsUnderPrefixes(
 
 /**
  * Get the directory for CI cache storage.
- * Stored in .git/agent-console/ci-cache/
+ * Use the per-worktree git dir, not the shared directory used for loop state.
  */
 async function ciCacheDir(cwd: string): Promise<string> {
-  const common = await gitCommonDir(cwd);
-  const dir = path.join(common, "agent-console", "ci-cache");
+  const gitDir = await gitText(cwd, ["rev-parse", "--absolute-git-dir"]);
+  const dir = path.join(gitDir, "agent-console", "ci-cache");
   await mkdir(dir, { recursive: true });
   return dir;
 }

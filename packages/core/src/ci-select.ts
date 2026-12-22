@@ -451,14 +451,15 @@ function formatOnlyUncertainPlan(
   branchReason: string,
 ): CiCheckSelection {
   const stamp = `${branchReason} → format:check`;
-  const reason = [stamp, "confident mapping — not full monorepo pnpm test"];
+  const scope = uncertain ? "all tracked prettier files" : "scoped to changed prettier paths";
+  const reason = [stamp, `${scope} — not full monorepo pnpm test`];
   return {
     checks: ["format:check"],
     reason,
     mapping: [
       {
         check: "format:check",
-        reason: `${stamp}; scoped to changed prettier paths`,
+        reason: `${stamp}; ${scope}`,
       },
     ],
     uncertain,

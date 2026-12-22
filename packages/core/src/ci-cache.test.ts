@@ -47,6 +47,20 @@ async function initTestRepo(): Promise<string> {
 }
 
 describe("ci-cache", () => {
+  it("keeps a linked worktree's passes independent of primary writes and clears", async () => {
+    const repo = await initTestRepo();
+    try {
+      await execAsync("git worktree add --detach peer HEAD", { cwd: repo });
+      const peer = join(repo, "peer");
+      assert.equal(await recordCheckPass(peer, "lint"), true);
+      await clearCiCache(repo);
+      assert.ok(await getCachedResult(peer, "lint"));
+      assert.equal(await getCachedResult(repo, "lint"), null);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   describe("computeCiInputHash", () => {
     it("computes a hash for a git repository", async () => {
       const repo = await initTestRepo();

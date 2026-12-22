@@ -121,6 +121,9 @@ describe("selectCiChecks", () => {
     assert.equal(mixedUnknown.packageScoped, false);
     assert.equal(mixedUnknown.mapping.length, 1);
     assert.equal(mixedUnknown.mapping[0]?.check, "format:check");
+    assert.equal(shouldScopeFormatCheck(mixedUnknown), false);
+    assert.match(mixedUnknown.mapping[0]!.reason, /all tracked/);
+    assert.doesNotMatch(mixedUnknown.reason.join(" "), /confident mapping/);
     assert.ok(mixedUnknown.reason.some((r) => /format:check/.test(r)));
 
     const gitattributes = selectCiChecks([".gitattributes", "docs/x.md"]);
