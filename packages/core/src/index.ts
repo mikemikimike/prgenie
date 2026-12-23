@@ -255,6 +255,7 @@ export {
   pidAlive,
   readCiAbortSeq,
   requestCiAbort,
+  STALE_LOCK_MS,
   watchCiAbort,
 } from "./ci-abort.js";
 export {

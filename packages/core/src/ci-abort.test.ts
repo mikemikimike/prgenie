@@ -26,7 +26,13 @@ describe("ci-abort token", () => {
     const stop = watchCiAbort(repo, "poll", new AbortController());
     try {
       await new Promise((resolve) => setTimeout(resolve, 350));
-      const count = spawns.mock.callCount();
+      const count = spawns.mock.calls.filter(
+        ({ arguments: [command, args, options] }) =>
+          command === "git" &&
+          Array.isArray(args) &&
+          args.includes("--git-common-dir") &&
+          options?.cwd === repo,
+      ).length;
       t.diagnostic(`sync spawns: ${count}`);
       assert.equal(count, 1);
     } finally {

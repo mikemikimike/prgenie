@@ -2283,15 +2283,20 @@ describe("heavy-test slots in ci-runner", () => {
         heavySlotTiming: slotTiming,
         timeout: 120_000,
       });
-      await new Promise((r) => setTimeout(r, 100));
-      h1.release();
+      const releaseHeld = setTimeout(() => h1.release(), 100);
+      // HEAD refresh and path discovery precede acquisition. Observe the actual run lifetime.
       let sawLoop = false;
-      for (let i = 0; i < 60 && !sawLoop; i++) {
-        await new Promise((r) => setTimeout(r, 50));
-        sawLoop = listHeavySlotHolders(dir).some((h) => h.loopId === pr.id);
+      const observer = setInterval(() => {
+        sawLoop ||= listHeavySlotHolders(dir).some((h) => h.loopId === pr.id);
+      }, 50);
+      try {
+        await pending;
+      } finally {
+        clearInterval(observer);
+        clearTimeout(releaseHeld);
+        h1.release();
       }
       assert.ok(sawLoop, `expected slot record for ${pr.id}`);
-      await pending;
     } finally {
       await rm(repo, { recursive: true, force: true }).catch(() => undefined);
     }

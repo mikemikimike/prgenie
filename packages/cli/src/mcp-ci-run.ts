@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   assertLoopNotCancelled,
@@ -9,6 +9,7 @@ import {
   pidAlive,
   readCiAbortSeq,
   runLoopCi,
+  STALE_LOCK_MS,
   withFileLock,
   writeJsonFile,
   type CiRunnerResult,
@@ -26,11 +27,18 @@ type Finished = Run &
   );
 
 async function readRun(file: string) {
+  let raw: string;
   try {
-    return parseJsonObject<Running | Finished>(await readFile(file, "utf8"), file);
+    raw = await readFile(file, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
     throw error;
+  }
+  try {
+    return parseJsonObject<Running | Finished>(raw, file);
+  } catch {
+    // A torn record is not a result. Only a new claim may replace it.
+    return null;
   }
 }
 
@@ -55,7 +63,11 @@ export async function runOrPollCi(
   const file = join(await consoleDir(cwd), `ci-run-${pr.id}-${headSha}.json`);
   const claim = await withFileLock(file, async () => {
     const previous = await readRun(file);
-    const alive = previous?.status === "running" && pidAlive(previous.pid);
+    // A reused PID must not outlive the CI lock. Polls never refresh the record.
+    const alive =
+      previous?.status === "running" &&
+      pidAlive(previous.pid) &&
+      Date.now() - (await stat(file)).mtimeMs <= STALE_LOCK_MS;
     if (pollId !== undefined) {
       if (!previous || previous.runId !== pollId)
         throw new Error("Unknown or expired CI run for this HEAD");

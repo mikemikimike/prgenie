@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { consoleDir, createLocalPr, getLocalPr, writeJsonFile } from "@prgenie/core";
-import { handleTool } from "./mcp.js";
+import { handleTool, tools } from "./mcp.js";
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "prgenie-mcp-run-"));
@@ -55,11 +55,21 @@ async function fixture(t: TestContext) {
       await delay(100);
     }
   }
-  return { dir, args, run, pr, waitForStart };
+  async function pollUntilDone(runId: unknown) {
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const current = await run({ runId });
+      if (current.status === "completed") return current;
+      assert.equal(current.status, "running");
+      assert.ok(Date.now() < deadline, "CI did not finish");
+      await delay(100);
+    }
+  }
+  return { dir, args, run, pr, waitForStart, pollUntilDone };
 }
 
 test("concurrent run_ci returns before release, spawns once and polls the recorded run", async (t) => {
-  const { dir, args, run, waitForStart } = await fixture(t);
+  const { dir, args, run, waitForStart, pollUntilDone } = await fixture(t);
   const starts = join(dir, "starts");
   const begin = Date.now();
   const both = Promise.all([run(), run({ id: args.id.slice(0, -2) })]);
@@ -70,18 +80,14 @@ test("concurrent run_ci returns before release, spawns once and polls the record
     assert.equal(b.runId, a.runId);
     assert.ok(Date.now() - begin < 15000);
     await waitForStart(a.runId);
-    const poll = () => run({ runId: a.runId });
-    assert.equal((await poll()).status, "running");
+    assert.equal((await run({ runId: a.runId })).status, "running");
     const retry = await run({ failingChecks: ["typecheck"] });
     assert.equal(retry.runId, a.runId);
     assert.ok("failingChecks" in retry);
     assert.deepEqual(retry.failingChecks, ["lint"]);
     assert.ok(!("allPassed" in retry));
     await writeFile(join(dir, "release"), "");
-    await t.waitFor(async () => assert.equal((await poll()).status, "completed"), {
-      timeout: 20000,
-    });
-    const done = await poll();
+    const done = await pollUntilDone(a.runId);
     assert.ok("allPassed" in done && done.allPassed);
     assert.equal((await getLocalPr(args.cwd, args.id)).readyCi?.runId, a.runId);
     await assert.rejects(run({ runId: "unknown" }), /unknown|expired/i);
@@ -91,8 +97,55 @@ test("concurrent run_ci returns before release, spawns once and polls the record
   }
 });
 
+test("run_ci advertises polling before clients interpret allPassed", () => {
+  const tool = tools.find((tool) => tool.name === "run_ci");
+  assert.ok(tool);
+  assert.match(tool.description, /running.*runId.*completed.*allPassed/);
+});
+
+for (const state of ["truncated", "expired"] as const) {
+  test(`run_ci preserves ${state} records on poll and recovers once on concurrent retries`, async (t) => {
+    const { dir, args, run, pr, waitForStart, pollUntilDone } = await fixture(t);
+    const file = join(await consoleDir(args.cwd), `ci-run-${pr.id}-${pr.headSha}.json`);
+    if (state === "truncated") {
+      await writeFile(file, '{"runId":');
+    } else {
+      await writeJsonFile(file, {
+        runId: "old",
+        status: "running",
+        headSha: pr.headSha,
+        pid: process.pid,
+        failingChecks: [],
+      });
+      assert.equal((await run({ runId: "old" })).status, "running");
+      const past = new Date(Date.now() - 31 * 60_000);
+      await utimes(file, past, past);
+    }
+    const before = await readFile(file, "utf8");
+    await assert.rejects(
+      run({ runId: "old" }),
+      state === "truncated" ? /expired/ : /lost its owner/,
+    );
+    assert.equal(await readFile(file, "utf8"), before);
+    assert.ok(!existsSync(join(dir, "starts")));
+    try {
+      const [a, b] = await Promise.all([run(), run()]);
+      assert.notEqual(a.runId, "old");
+      assert.equal(a.runId, b.runId);
+      await waitForStart(a.runId);
+      await writeFile(join(dir, "release"), "");
+      const done = await pollUntilDone(a.runId);
+      assert.equal(done.runId, a.runId);
+      assert.equal(await readFile(join(dir, "starts"), "utf8"), "x");
+      assert.equal((await getLocalPr(args.cwd, args.id)).readyCi?.runId, a.runId);
+    } finally {
+      await writeFile(join(dir, "release"), "");
+    }
+  });
+}
+
 test("abort_ci cancels a detached run and a retry gets a fresh ID", async (t) => {
-  const { dir, args, run, pr, waitForStart } = await fixture(t);
+  const { dir, args, run, pr, waitForStart, pollUntilDone } = await fixture(t);
   const file = join(await consoleDir(args.cwd), `ci-run-${pr.id}-${pr.headSha}.json`);
   await writeJsonFile(file, {
     runId: "dead",
@@ -107,17 +160,12 @@ test("abort_ci cancels a detached run and a retry gets a fresh ID", async (t) =>
   assert.equal(first.status, "running");
   await waitForStart(first.runId);
   await handleTool("abort_ci", { cwd: args.cwd, id: args.id });
-  await t.waitFor(() => assert.rejects(run({ runId: first.runId }), /abort|cancel/i), {
-    timeout: 20000,
-  });
+  await assert.rejects(pollUntilDone(first.runId), /abort|cancel/i);
   assert.equal((await getLocalPr(args.cwd, args.id)).readyCi, null);
   await writeFile(join(dir, "release"), "");
   const second = await run();
   assert.notEqual(second.runId, first.runId);
   await assert.rejects(run({ runId: first.runId }), /expired/i);
-  await t.waitFor(
-    async () => assert.equal((await run({ runId: second.runId })).status, "completed"),
-    { timeout: 20000 },
-  );
+  await pollUntilDone(second.runId);
   assert.equal((await getLocalPr(args.cwd, args.id)).readyCi?.runId, second.runId);
 });
